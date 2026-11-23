@@ -8,6 +8,21 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* Cover the banner at its actual size, including portrait mobile layouts. */
+.hero-worship-video {
+  container-type: size;
+}
+
+.hero-worship-video iframe {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(100cqw, 177.778cqh);
+  height: max(56.25cqw, 100cqh);
+  transform: translate(-50%, -50%);
+  border: 0;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
