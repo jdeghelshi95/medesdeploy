@@ -49,6 +49,7 @@ function fromLockup(lockup) {
     id: lockup.contentId,
     title: metadata?.title?.content || "",
     durationSeconds: badges.map((badge) => parseDuration(badge.text)).find(Boolean) || 0,
+    isLive: badges.some((badge) => badge.badgeStyle === "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"),
     ageDays: parts.map(parseAgeDays).findLast((age) => age !== null) ?? null,
   };
 }
@@ -59,6 +60,9 @@ function fromVideoRenderer(renderer) {
     id: renderer.videoId,
     title: renderer.title?.runs?.[0]?.text || renderer.title?.simpleText || "",
     durationSeconds: parseDuration(renderer.lengthText?.simpleText),
+    isLive: (renderer.thumbnailOverlays || []).some(
+      (overlay) => overlay.thumbnailOverlayTimeStatusRenderer?.style === "LIVE",
+    ),
     ageDays: parseAgeDays(renderer.publishedTimeText?.simpleText),
   };
 }
@@ -128,6 +132,7 @@ export async function fetchRssFeed() {
           id: entry.match(/<yt:videoId>(.*?)<\/yt:videoId>/)?.[1] || "",
           title: decodeXmlEntities(entry.match(/<title>(.*?)<\/title>/)?.[1] || ""),
           durationSeconds: 0,
+          isLive: false,
           ageDays: Number.isNaN(published) ? null : (Date.now() - published) / 86400000,
         };
       })

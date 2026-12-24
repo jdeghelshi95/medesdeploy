@@ -1,15 +1,16 @@
-// Vercel serverless function — checks whether the MEDES Church YouTube channel
-// is currently live. Runs server-side so there's no CORS issue and no
-// dependency on third-party CORS-proxy services (which is what broke this
-// originally: api.codetabs.com became unreachable).
+// Vercel serverless function — reports whether the MEDES Church YouTube channel
+// is live right now, and on which video.
 //
-// NOTE: YouTube intermittently bot-walls this from Vercel's server IP range
-// ("Sign in to confirm you're not a bot" / playabilityStatus LOGIN_REQUIRED).
-// This affects both the SSR /live page and YouTube's internal player JSON
-// endpoint equally, so there is currently no scraping technique that avoids
-// it reliably. When blocked, this silently degrades to isLive:false rather
-// than erroring. See project notes for the tradeoffs of moving to the
-// official (quota-limited) YouTube Data API instead.
+// Two independent checks, so one being refused doesn't hide a live stream:
+//   1. The channel's "Streams" tab, where a running stream carries a LIVE
+//      badge. This is the same page the banner's worship sessions come from.
+//   2. The channel's /live page plus YouTube's player endpoint (the original
+//      method). YouTube often bot-walls this one from Vercel's servers
+//      ("Sign in to confirm you're not a bot"), which is why live detection
+//      had stopped working when it was the only check.
+// If both are refused this degrades to isLive:false rather than erroring.
+
+import { fetchChannelTab } from "./_lib/youtube-channel.js";
 
 const LIVE_PAGE_URL = "https://www.youtube.com/@medeschurch/live";
 const INNERTUBE_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
@@ -54,30 +55,25 @@ async function getVideoLiveStatus(videoId) {
   return res.json();
 }
 
+async function checkStreamsTab() {
+  const live = (await fetchChannelTab("streams")).find((video) => video.isLive);
+  return live ? { isLive: true, videoId: live.id, title: live.title } : null;
+}
+
+async function checkLivePage() {
+  const videoId = await getCandidateVideoId();
+  if (!videoId) return null;
+  const details = (await getVideoLiveStatus(videoId))?.videoDetails;
+  if (details?.isLive !== true) return null;
+  return { isLive: true, videoId, title: details.title || "MEDES Church — En Vivo" };
+}
+
 export default async function handler(req, res) {
-  res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=30");
+  res.setHeader("Cache-Control", "public, s-maxage=45, stale-while-revalidate=30");
 
-  try {
-    const videoId = await getCandidateVideoId();
-    if (!videoId) {
-      res.status(200).json({ isLive: false });
-      return;
-    }
-
-    const data = await getVideoLiveStatus(videoId);
-    const details = data?.videoDetails;
-
-    if (!details || details.isLive !== true) {
-      res.status(200).json({ isLive: false });
-      return;
-    }
-
-    res.status(200).json({
-      isLive: true,
-      videoId,
-      title: details.title || "MEDES Church — En Vivo",
-    });
-  } catch {
-    res.status(200).json({ isLive: false });
-  }
+  const [fromStreams, fromLivePage] = await Promise.all([
+    checkStreamsTab().catch(() => null),
+    checkLivePage().catch(() => null),
+  ]);
+  res.status(200).json(fromStreams || fromLivePage || { isLive: false });
 }
