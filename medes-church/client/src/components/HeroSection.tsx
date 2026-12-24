@@ -4,14 +4,22 @@
  * Dark overlay on worship image, flame gradient CTA
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Play, Pause, MapPin, Volume2, VolumeX } from "lucide-react";
-import { loadYouTubeAPI, WORSHIP_VIDEO_ID, WORSHIP_START, WORSHIP_END, type WorshipPlayer } from "@/lib/worship-video";
+import {
+  loadYouTubeAPI, FALLBACK_WORSHIP_SESSION, WORSHIP_START, WORSHIP_CLIP_SECONDS,
+  MIN_SESSION_SECONDS, type WorshipPlayer,
+} from "@/lib/worship-video";
+import { useWorshipSessions, useYouTubeLive } from "@/hooks/useYouTubeFeed";
 
 import HERO_BG from "../assets/gallery/hero-vigil.jpg";
 const CHURCH_CENTER_URL = "https://medes.churchcenter.com";
 
+// How long a session gets to start playing before the next one is tried.
+const START_TIMEOUT_MS = 15000;
+
 export default function HeroSection() {
+  const section = useRef<HTMLElement>(null);
   const videoContainer = useRef<HTMLDivElement>(null);
   const player = useRef<WorshipPlayer | null>(null);
   const [enabled, setEnabled] = useState(false);
@@ -19,7 +27,24 @@ export default function HeroSection() {
   const [failed, setFailed] = useState(false);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(true);
+  const [skipped, setSkipped] = useState<string[]>([]);
   const pausedRef = useRef(false);
+  const visibleRef = useRef(true);
+
+  const live = useYouTubeLive();
+  const { sessions } = useWorshipSessions();
+
+  // What the banner plays: the live stream while the church is live, otherwise
+  // the featured worship session — falling through to the next one whenever a
+  // candidate turns out not to be playable, and finally to the approved clip.
+  const source = useMemo(() => {
+    if (live.isLive && live.videoId && !skipped.includes(live.videoId)) {
+      return { id: live.videoId, title: live.title || "MEDES Church — En Vivo", live: true };
+    }
+    const session =
+      sessions.find((s) => s.id !== live.videoId && !skipped.includes(s.id)) ?? FALLBACK_WORSHIP_SESSION;
+    return { id: session.id, title: session.title, live: false };
+  }, [live.isLive, live.videoId, live.title, sessions, skipped]);
 
   useEffect(() => {
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -29,23 +54,62 @@ export default function HeroSection() {
     return () => motion.removeEventListener("change", update);
   }, []);
 
+  // Stop the video (and its sound) once the banner is scrolled out of view,
+  // and pick it back up when the visitor returns.
+  useEffect(() => {
+    if (!section.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      visibleRef.current = entry.isIntersecting;
+      try {
+        if (!entry.isIntersecting) player.current?.pauseVideo();
+        else if (!pausedRef.current) player.current?.playVideo();
+      } catch { /* player not ready yet */ }
+    }, { threshold: 0.15 });
+    observer.observe(section.current);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     if (!enabled || !videoContainer.current) return;
     let disposed = false;
+    let started = false;
     let instance: WorshipPlayer | undefined;
     const container = videoContainer.current;
     const mount = document.createElement("div");
     container.appendChild(mount);
     setReady(false);
-    setPaused(false);
     setMuted(true);
-    pausedRef.current = false;
+
+    const isFallback = source.id === FALLBACK_WORSHIP_SESSION.id;
+    const giveUp = () => {
+      if (disposed) return;
+      setReady(false);
+      if (isFallback) setFailed(true);
+      else setSkipped((ids) => (ids.includes(source.id) ? ids : [...ids, source.id]));
+    };
+
+    // Scheduled-but-not-started streams and the like never begin playing.
+    const startTimer = window.setTimeout(() => {
+      if (!started && !isFallback && !pausedRef.current && visibleRef.current) giveUp();
+    }, START_TIMEOUT_MS);
+
+    // Keep recorded sessions looping inside the worship excerpt.
+    const loopTimer = window.setInterval(() => {
+      if (!started || source.live || pausedRef.current || !instance) return;
+      try {
+        const time = instance.getCurrentTime();
+        if (time >= WORSHIP_START + WORSHIP_CLIP_SECONDS || time < WORSHIP_START - 2) {
+          instance.seekTo(WORSHIP_START, true);
+        }
+      } catch { /* player is being torn down */ }
+    }, 500);
+
     loadYouTubeAPI().then((api) => {
       if (disposed) return;
       instance = new api.Player(mount, {
-        videoId: WORSHIP_VIDEO_ID,
-        playerVars: { autoplay: 1, mute: 1, playsinline: 1, controls: 0,
-          start: WORSHIP_START, end: WORSHIP_END, rel: 0, disablekb: 1,
+        videoId: source.id,
+        playerVars: { autoplay: 1, mute: 1, playsinline: 1, controls: 0, rel: 0, disablekb: 1,
+          ...(source.live ? {} : { start: WORSHIP_START }),
           origin: window.location.origin },
         events: {
           onReady: ({ target }) => {
@@ -58,34 +122,41 @@ export default function HeroSection() {
           onStateChange: ({ target, data }) => {
             if (disposed) return;
             if (data === 1) {
+              const duration = target.getDuration();
+              if (!source.live && duration > 0 && duration < MIN_SESSION_SECONDS) { giveUp(); return; }
+              started = true;
               setReady(true);
-              if (pausedRef.current) target.pauseVideo();
+              if (pausedRef.current || !visibleRef.current) target.pauseVideo();
             }
-            if (data === 0 && !pausedRef.current) {
-              target.seekTo(WORSHIP_START, true);
-              target.playVideo();
+            if (data === 0) {
+              if (source.live) giveUp();
+              else if (!pausedRef.current) { target.seekTo(WORSHIP_START, true); target.playVideo(); }
             }
           },
-          onError: () => { if (!disposed) { setFailed(true); setReady(false); } },
+          onError: giveUp,
         },
       });
       player.current = instance;
     }).catch(() => { if (!disposed) setFailed(true); });
     return () => {
       disposed = true;
+      window.clearTimeout(startTimer);
+      window.clearInterval(loopTimer);
       instance?.destroy();
       player.current = null;
       container.replaceChildren();
     };
-  }, [enabled]);
+  }, [enabled, source.id, source.live]);
 
   const togglePlayback = () => {
     if (!enabled) { setEnabled(true); return; }
     const nextPaused = !paused;
     pausedRef.current = nextPaused;
     setPaused(nextPaused);
-    if (nextPaused) player.current?.pauseVideo();
-    else player.current?.playVideo();
+    try {
+      if (nextPaused) player.current?.pauseVideo();
+      else player.current?.playVideo();
+    } catch { /* player not ready yet; onStateChange applies the choice */ }
   };
 
   const toggleSound = () => {
@@ -101,6 +172,7 @@ export default function HeroSection() {
 
   return (
     <section
+      ref={section}
       id="inicio"
       className="relative min-h-screen min-h-svh flex flex-col justify-end overflow-hidden"
     >
@@ -147,20 +219,34 @@ export default function HeroSection() {
             Misión Evangélica Del Espíritu Santo — Ganando Plainfield, NJ y el mundo para Cristo.
           </p>
 
-          {/* CTA Buttons */}
-          <p className="font-['Nunito_Sans'] text-white/80 text-xs uppercase tracking-widest mb-4 flex items-center gap-2">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#FF6B35]" />
-            Adora con nosotros
+          {/* Now playing */}
+          <p className="font-['Nunito_Sans'] text-white/80 text-xs uppercase tracking-widest mb-4 flex items-center gap-2 min-w-0">
+            {source.live ? (
+              <span className="relative flex h-2 w-2 flex-shrink-0">
+                <span className="absolute inset-0 rounded-full bg-red-500 animate-ping opacity-75" />
+                <span className="relative h-2 w-2 rounded-full bg-red-500" />
+              </span>
+            ) : (
+              <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-[#FF6B35]" />
+            )}
+            <span className="flex-shrink-0">{source.live ? "En vivo ahora" : "Adora con nosotros"}</span>
+            {ready && (
+              <span className="truncate normal-case tracking-normal text-white/50">· {source.title}</span>
+            )}
           </p>
+
+          {/* CTA Buttons */}
           <div className="flex flex-wrap gap-4">
             <a
-              href={`https://www.youtube.com/watch?v=${WORSHIP_VIDEO_ID}`}
+              href={`https://www.youtube.com/watch?v=${source.id}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-3 text-white font-['Nunito_Sans'] font-700 text-base px-7 py-3.5 rounded flame-gradient hover:opacity-90 transition-opacity shadow-xl shadow-orange-900/40 group"
+              className={`flex items-center gap-3 text-white font-['Nunito_Sans'] font-700 text-base px-7 py-3.5 rounded hover:opacity-90 transition-opacity shadow-xl group ${
+                source.live ? "bg-red-600 shadow-red-900/40" : "flame-gradient shadow-orange-900/40"
+              }`}
             >
               <Play className="w-4 h-4 fill-white group-hover:scale-110 transition-transform" />
-              Ver servicio completo
+              {source.live ? "Ver en vivo" : "Ver servicio completo"}
             </a>
             <a
               href={`${CHURCH_CENTER_URL}`}
@@ -171,6 +257,36 @@ export default function HeroSection() {
               Planifica tu Visita
             </a>
           </div>
+
+          {/* Banner video controls — kept beside the main buttons, within thumb reach */}
+          {!failed && (
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={togglePlayback}
+                aria-label={!enabled || paused ? "Reproducir video de fondo" : "Pausar video de fondo"}
+                className="flex items-center gap-2.5 h-12 pl-4 pr-5 rounded-full border border-white/20 bg-white/10 backdrop-blur-md text-white font-['Nunito_Sans'] font-600 text-sm hover:bg-white/20 active:scale-95 transition-all"
+              >
+                {!enabled || paused ? <Play className="w-5 h-5 fill-white" /> : <Pause className="w-5 h-5 fill-white" />}
+                {!enabled || paused ? "Reproducir" : "Pausar"}
+              </button>
+              {enabled && ready && (
+                <button
+                  type="button"
+                  onClick={toggleSound}
+                  aria-pressed={!muted}
+                  className={`flex items-center gap-2.5 h-12 pl-4 pr-5 rounded-full border backdrop-blur-md text-white font-['Nunito_Sans'] font-600 text-sm active:scale-95 transition-all ${
+                    muted
+                      ? "border-white/20 bg-white/10 hover:bg-white/20"
+                      : "border-[#FF6B35]/60 bg-[#FF6B35]/25 hover:bg-[#FF6B35]/35"
+                  }`}
+                >
+                  {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+                  {muted ? "Activar sonido" : "Silenciar"}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Service times quick bar */}
           <div className="mt-12 flex flex-wrap gap-3">
@@ -190,31 +306,6 @@ export default function HeroSection() {
           </div>
         </div>
       </div>
-
-      {!failed && (
-        <div className="absolute bottom-6 right-4 sm:right-8 z-10 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={togglePlayback}
-            aria-label={!enabled || paused ? "Reproducir video de fondo" : "Pausar video de fondo"}
-            className="flex items-center gap-2 min-h-11 px-3 rounded border border-white/25 bg-black/50 backdrop-blur-sm text-white text-xs hover:bg-black/70"
-          >
-            {!enabled || paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-            {!enabled || paused ? "Reproducir" : "Pausar"}
-          </button>
-          {enabled && ready && (
-            <button
-              type="button"
-              onClick={toggleSound}
-              aria-label={muted ? "Activar sonido" : "Desactivar sonido"}
-              className="flex items-center gap-2 min-h-11 px-3 rounded border border-white/25 bg-black/50 backdrop-blur-sm text-white text-xs hover:bg-black/70"
-            >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              {muted ? "Sin sonido" : "Con sonido"}
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Scroll indicator */}
       <button
