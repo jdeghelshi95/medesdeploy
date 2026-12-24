@@ -91,10 +91,17 @@ export function parseChannelPage(html) {
   });
 }
 
-/** Videos on a channel tab ("videos" or "streams"), newest first. [] if blocked. */
-export async function fetchChannelTab(tab) {
+/**
+ * Videos on one of the channel's pages, in the order YouTube lists them:
+ * "videos" and "streams" are newest first, "search?query=..." is by relevance.
+ * [] if YouTube refuses the request.
+ */
+export async function fetchChannelTab(path) {
   try {
-    const res = await fetch(`${CHANNEL_URL}/${tab}?hl=es&gl=US`, {
+    const url = new URL(`${CHANNEL_URL}/${path}`);
+    url.searchParams.set("hl", "es");
+    url.searchParams.set("gl", "US");
+    const res = await fetch(url, {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
@@ -119,7 +126,7 @@ function decodeXmlEntities(str) {
     .replace(/&amp;/g, "&");
 }
 
-/** Fallback source: the channel's RSS feed, in the same shape (no durations). */
+/** Fallback source: the channel's RSS feed, in the same shape. */
 export async function fetchRssFeed() {
   try {
     const res = await fetch(RSS_URL, { signal: AbortSignal.timeout(10000) });
@@ -131,7 +138,7 @@ export async function fetchRssFeed() {
         return {
           id: entry.match(/<yt:videoId>(.*?)<\/yt:videoId>/)?.[1] || "",
           title: decodeXmlEntities(entry.match(/<title>(.*?)<\/title>/)?.[1] || ""),
-          durationSeconds: 0,
+          durationSeconds: null, // the feed doesn't say
           isLive: false,
           ageDays: Number.isNaN(published) ? null : (Date.now() - published) / 86400000,
         };

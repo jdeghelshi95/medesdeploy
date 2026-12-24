@@ -1,7 +1,8 @@
 /*
  * VideosAndBible — Urban Revival Design
  * YouTube video player (55%) + RVR1960 Bible reader (45%) side-by-side
- * Tabs: "Más Recientes" | "En Vivo" (only when live) | "Pastor David" (5 top)
+ * Tabs: "Más Recientes" (uploads) | "En Vivo" (only when live) |
+ *       "Servicios" (past live streams) | "Pastor David" (his sermons)
  * Bible: Spanish book names mapped over English dataset
  *
  * The player keeps itself current: the recent list and the live status come
@@ -15,7 +16,7 @@
 import { useState, useEffect, useRef } from "react";
 import {
   Play, ChevronLeft, ChevronRight, BookOpen, SkipBack, SkipForward,
-  ExternalLink, Youtube, ChevronDown, User, Clock
+  ExternalLink, Youtube, ChevronDown, User, Clock, Radio
 } from "lucide-react";
 import { useRecentVideos, useYouTubeLive, type FeedVideo } from "@/hooks/useYouTubeFeed";
 
@@ -67,7 +68,7 @@ const RECENT_VIDEOS: Video[] = [
   { id: "GfhCErhzXb4", title: "El Siempre Estuvo Alli | Profeta Ronny Oliveira", thumbnail: "https://i.ytimg.com/vi/GfhCErhzXb4/hqdefault.jpg", published: "Hace 4 meses", link: "https://www.youtube.com/watch?v=GfhCErhzXb4" },
 ];
 
-// Pastor David's 5 most popular sermons
+// Pastor David's sermons (fallback until the channel list loads)
 const PASTOR_DAVID_VIDEOS: Video[] = [
   { id: "I9qLO60CZzc", title: "Dios Quiere Lo Primero | Pastor David Eghelshi", thumbnail: "https://i.ytimg.com/vi/I9qLO60CZzc/hqdefault.jpg", published: "Popular", link: "https://www.youtube.com/watch?v=I9qLO60CZzc" },
   { id: "AiiGZzUk-RY", title: "La Oración Funciona | Pastor David Eghelshi", thumbnail: "https://i.ytimg.com/vi/AiiGZzUk-RY/hqdefault.jpg", published: "Popular", link: "https://www.youtube.com/watch?v=AiiGZzUk-RY" },
@@ -76,7 +77,13 @@ const PASTOR_DAVID_VIDEOS: Video[] = [
   { id: "2geOJx-1ndY", title: "Renovando Nuestro Servicio | Pastor David Eghelshi", thumbnail: "https://i.ytimg.com/vi/2geOJx-1ndY/hqdefault.jpg", published: "Popular", link: "https://www.youtube.com/watch?v=2geOJx-1ndY" },
 ];
 
-type VideoTab = "recent" | "live" | "pastor";
+type VideoTab = "recent" | "live" | "streams" | "pastor";
+
+const TAB_LABEL: Record<Exclude<VideoTab, "live">, string> = {
+  recent: "Más reciente",
+  streams: "Servicio transmitido",
+  pastor: "Pastor David",
+};
 
 export default function VideosAndBible() {
   // Default to Pastor David (most popular); switches to live if stream is detected
@@ -87,8 +94,11 @@ export default function VideosAndBible() {
   const [hasNewUpload, setHasNewUpload] = useState(false);
 
   // Self-refreshing channel data
-  const fetchedVideos = useRecentVideos().videos;
+  const lists = useRecentVideos();
+  const fetchedVideos = lists.videos;
   const recentVideos = fetchedVideos.length > 0 ? fetchedVideos : RECENT_VIDEOS;
+  const streamVideos = lists.streams ?? [];
+  const pastorVideos = lists.pastor?.length > 0 ? lists.pastor : PASTOR_DAVID_VIDEOS;
   const live = useYouTubeLive();
   const liveData = live.isLive && live.videoId
     ? { videoId: live.videoId, title: live.title || "MEDES Church — En Vivo" }
@@ -172,7 +182,8 @@ export default function VideosAndBible() {
     setActiveTab(tab);
     setPlaying(false);
     if (tab === "recent") { setSelectedVideo(recentVideos[0]); setHasNewUpload(false); }
-    if (tab === "pastor") setSelectedVideo(PASTOR_DAVID_VIDEOS[0]);
+    if (tab === "streams" && streamVideos[0]) setSelectedVideo(streamVideos[0]);
+    if (tab === "pastor") setSelectedVideo(pastorVideos[0]);
     // "live" tab uses the iframe directly — no selectedVideo needed
   };
 
@@ -203,7 +214,7 @@ export default function VideosAndBible() {
 
   // Playlist for the non-live tabs
   const currentTabVideos =
-    activeTab === "recent" ? recentVideos : PASTOR_DAVID_VIDEOS;
+    activeTab === "recent" ? recentVideos : activeTab === "streams" ? streamVideos : pastorVideos;
   const selectedIndex = currentTabVideos.findIndex((video) => video.id === selectedVideo.id);
   const stepVideo = (step: number) => {
     const next = currentTabVideos[selectedIndex + step];
@@ -294,7 +305,7 @@ export default function VideosAndBible() {
                     />
                     <span className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-black/30" />
                     <span className="absolute top-3 left-3 sm:top-4 sm:left-4 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-white/80 font-['Nunito_Sans'] font-600 text-[11px] uppercase tracking-widest">
-                      {activeTab === "recent" ? "Más reciente" : "Pastor David"}
+                      {TAB_LABEL[activeTab === "live" ? "recent" : activeTab]}
                     </span>
                     <span className="absolute inset-0 flex items-center justify-center">
                       <span className="relative flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 rounded-full flame-gradient shadow-2xl shadow-orange-900/60 transition-transform duration-300 group-hover:scale-110 group-active:scale-95">
@@ -330,7 +341,7 @@ export default function VideosAndBible() {
                     </h3>
                     {selectedVideo.published && (
                       <p className="flex items-center gap-1.5 text-white/40 font-['Nunito_Sans'] text-sm mt-1">
-                        <Clock className="w-3.5 h-3.5" />
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
                         {selectedVideo.published}
                       </p>
                     )}
@@ -369,23 +380,23 @@ export default function VideosAndBible() {
                 >
                   <Youtube className="w-4 h-4 text-red-500" />
                   <span className="hidden sm:inline">YouTube</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 </a>
               </div>
             </div>
 
             {/* Tabs */}
-            <div className="flex gap-1 bg-white/5 rounded-full p-1 border border-white/10">
+            <div className="flex gap-1 bg-white/5 rounded-full p-1 border border-white/10 overflow-x-auto">
               {/* Más Recientes */}
               <button
                 onClick={() => handleTabChange("recent")}
-                className={`relative flex-1 flex items-center justify-center gap-2 min-h-11 rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
+                className={`relative flex-1 flex items-center justify-center gap-1.5 sm:gap-2 min-h-11 px-3 whitespace-nowrap rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
                   activeTab === "recent"
                     ? "flame-gradient text-white shadow-md"
                     : "text-white/50 hover:text-white"
                 }`}
               >
-                <Clock className="w-3.5 h-3.5" />
+                <Clock className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Más Recientes</span>
                 <span className="sm:hidden">Recientes</span>
                 {hasNewUpload && activeTab !== "recent" && (
@@ -399,7 +410,7 @@ export default function VideosAndBible() {
               {isLive && (
                 <button
                   onClick={() => handleTabChange("live")}
-                  className={`flex-1 flex items-center justify-center gap-2 min-h-11 rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
+                  className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 min-h-11 px-3 whitespace-nowrap rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
                     activeTab === "live"
                       ? "bg-red-600 text-white shadow-md"
                       : "text-red-400 hover:text-red-300 hover:bg-red-500/10"
@@ -414,16 +425,31 @@ export default function VideosAndBible() {
                 </button>
               )}
 
+              {/* Servicios — past live streams, listed separately like on YouTube */}
+              {streamVideos.length > 0 && (
+                <button
+                  onClick={() => handleTabChange("streams")}
+                  className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 min-h-11 px-3 whitespace-nowrap rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
+                    activeTab === "streams"
+                      ? "flame-gradient text-white shadow-md"
+                      : "text-white/50 hover:text-white"
+                  }`}
+                >
+                  <Radio className="w-3.5 h-3.5 shrink-0" />
+                  Servicios
+                </button>
+              )}
+
               {/* Pastor David */}
               <button
                 onClick={() => handleTabChange("pastor")}
-                className={`flex-1 flex items-center justify-center gap-2 min-h-11 rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
+                className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 min-h-11 px-3 whitespace-nowrap rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
                   activeTab === "pastor"
                     ? "flame-gradient text-white shadow-md"
                     : "text-white/50 hover:text-white"
                 }`}
               >
-                <User className="w-3.5 h-3.5" />
+                <User className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Pastor David</span>
                 <span className="sm:hidden">P. David</span>
               </button>

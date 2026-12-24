@@ -75,7 +75,15 @@ function createPolledStore<T>(url: string, intervalMs: number, initial: T, accep
 }
 
 const NOT_LIVE: LiveStatus = { isLive: false };
-const NO_VIDEOS: { videos: FeedVideo[] } = { videos: [] };
+export interface VideoLists {
+  /** Latest uploads. */
+  videos: FeedVideo[];
+  /** Latest finished live streams. */
+  streams: FeedVideo[];
+  /** Sermons and services titled with Pastor David Eghelshi. */
+  pastor: FeedVideo[];
+}
+const NO_VIDEOS: VideoLists = { videos: [], streams: [], pastor: [] };
 const NO_SESSIONS: { sessions: WorshipSession[] } = { sessions: [] };
 
 /** Whether the channel is live right now. Checked every minute. */
@@ -84,10 +92,10 @@ export const useYouTubeLive = createPolledStore<LiveStatus>(
   (data) => typeof data?.isLive === "boolean",
 );
 
-/** Latest uploads. Checked every 3 minutes; empty until the first answer. */
-export const useRecentVideos = createPolledStore(
+/** The player's video lists. Checked every 3 minutes; empty until the first answer. */
+export const useRecentVideos = createPolledStore<VideoLists>(
   "/api/youtube-recent", 3 * 60 * 1000, NO_VIDEOS,
-  (data) => Array.isArray(data?.videos) && data.videos.length > 0,
+  (data) => [data?.videos, data?.streams, data?.pastor].some((list) => Array.isArray(list) && list.length > 0),
 );
 
 /** Worship sessions for the hero banner, featured one first. */
