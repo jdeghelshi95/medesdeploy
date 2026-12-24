@@ -1,43 +1,34 @@
 /*
  * VideosAndBible — Urban Revival Design
  * YouTube video player (55%) + RVR1960 Bible reader (45%) side-by-side
- * Tabs: "Más Recientes" (5 latest) | "En Vivo" (only when live) | "Pastor David" (5 top)
+ * Tabs: "Más Recientes" | "En Vivo" (only when live) | "Pastor David" (5 top)
  * Bible: Spanish book names mapped over English dataset
  *
- * Live Stream tab behaviour:
- *   - Polls /api/youtube-live every 3 minutes (server-side check, no CORS proxy)
- *   - Tab is completely hidden when the channel is not live
- *   - Tab appears (with pulsing dot) only while a stream is active
- *   - Clicking the tab embeds the live stream directly in the main player
+ * The player keeps itself current: the recent list and the live status come
+ * from self-refreshing hooks (see hooks/useYouTubeFeed), so new uploads and
+ * live streams appear without a reload.
+ *   - The "En Vivo" tab only exists while a stream is active, and the player
+ *     switches to it once when the stream starts.
+ *   - Videos show a poster first; the YouTube embed only loads on play.
  */
 
 import { useState, useEffect, useRef } from "react";
 import {
-  Play, ChevronLeft, ChevronRight, BookOpen,
+  Play, ChevronLeft, ChevronRight, BookOpen, SkipBack, SkipForward,
   ExternalLink, Youtube, ChevronDown, User, Clock
 } from "lucide-react";
+import { useRecentVideos, useYouTubeLive, type FeedVideo } from "@/hooks/useYouTubeFeed";
 
 const CHANNEL_URL = "https://www.youtube.com/@medeschurch";
 const BIBLE_API = "https://raw.githubusercontent.com/thiagobodruk/bible/master/json/es_rvr.json";
 
-interface Video {
-  id: string;
-  title: string;
-  thumbnail: string;
-  published: string;
-  link: string;
-}
+type Video = FeedVideo;
 
 interface BibleBook {
   abbrev: string;
   name: string;
   spanishName: string;
   chapters: string[][];
-}
-
-interface LiveData {
-  videoId: string;
-  title: string;
 }
 
 // Spanish book name mapping (the JSON has English names but Spanish verse text)
@@ -90,13 +81,19 @@ type VideoTab = "recent" | "live" | "pastor";
 export default function VideosAndBible() {
   // Default to Pastor David (most popular); switches to live if stream is detected
   const [activeTab, setActiveTab] = useState<VideoTab>("pastor");
-  const [recentVideos, setRecentVideos] = useState<Video[]>(RECENT_VIDEOS);
   const [selectedVideo, setSelectedVideo] = useState<Video>(PASTOR_DAVID_VIDEOS[0]);
-  const [loadingVideos, setLoadingVideos] = useState(true);
+  // The embed is only mounted once the visitor presses play.
+  const [playing, setPlaying] = useState(false);
+  const [hasNewUpload, setHasNewUpload] = useState(false);
 
-  // Live stream state
-  const [isLive, setIsLive] = useState(false);
-  const [liveData, setLiveData] = useState<LiveData | null>(null);
+  // Self-refreshing channel data
+  const fetchedVideos = useRecentVideos().videos;
+  const recentVideos = fetchedVideos.length > 0 ? fetchedVideos : RECENT_VIDEOS;
+  const live = useYouTubeLive();
+  const liveData = live.isLive && live.videoId
+    ? { videoId: live.videoId, title: live.title || "MEDES Church — En Vivo" }
+    : null;
+  const isLive = liveData !== null;
 
   // Bible state
   const [bibleData, setBibleData] = useState<BibleBook[]>([]);
@@ -109,54 +106,19 @@ export default function VideosAndBible() {
   const verseListRef = useRef<HTMLDivElement>(null);
   const verseRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
-  // Detect live stream — polls every 3 minutes via our own /api/youtube-live
-  // serverless function (checks server-side, no CORS proxy needed)
+  // Jump to the live tab once when a stream starts; leave it when it ends.
   useEffect(() => {
-    const checkLive = async () => {
-      try {
-        const res = await fetch("/api/youtube-live", { signal: AbortSignal.timeout(12000) });
-        if (!res.ok) { setIsLive(false); return; }
+    setActiveTab((tab) => (isLive ? "live" : tab === "live" ? "recent" : tab));
+  }, [isLive]);
 
-        const data: { isLive: boolean; videoId?: string; title?: string } = await res.json();
-
-        if (!data.isLive || !data.videoId) {
-          // If we were on the live tab, switch back to recent
-          setActiveTab((prev) => (prev === "live" ? "recent" : prev));
-          setIsLive(false);
-          return;
-        }
-
-        setLiveData({ videoId: data.videoId, title: data.title || "MEDES Church — En Vivo" });
-        setIsLive(true);
-        // Auto-switch to live tab on first detection
-        setActiveTab("live");
-      } catch {
-        setIsLive(false);
-      }
-    };
-
-    checkLive();
-    const interval = setInterval(checkLive, 3 * 60 * 1000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Fetch latest YouTube videos via our own /api/youtube-recent serverless function
+  // Flag the "recent" tab when a new upload arrives while the page is open.
+  const newestId = fetchedVideos[0]?.id;
+  const knownNewestId = useRef<string | undefined>(undefined);
   useEffect(() => {
-    const fetchVideos = async () => {
-      try {
-        const res = await fetch("/api/youtube-recent", { signal: AbortSignal.timeout(10000) });
-        const data: { videos: Video[] } = await res.json();
-        if (data.videos && data.videos.length > 0) {
-          setRecentVideos(data.videos);
-        }
-      } catch {
-        // Use fallback
-      } finally {
-        setLoadingVideos(false);
-      }
-    };
-    fetchVideos();
-  }, []);
+    if (!newestId) return;
+    if (knownNewestId.current && knownNewestId.current !== newestId) setHasNewUpload(true);
+    knownNewestId.current = newestId;
+  }, [newestId]);
 
   // Fetch Bible data
   useEffect(() => {
@@ -208,13 +170,16 @@ export default function VideosAndBible() {
 
   const handleTabChange = (tab: VideoTab) => {
     setActiveTab(tab);
-    if (tab === "recent") setSelectedVideo(recentVideos[0] ?? RECENT_VIDEOS[0]);
+    setPlaying(false);
+    if (tab === "recent") { setSelectedVideo(recentVideos[0]); setHasNewUpload(false); }
     if (tab === "pastor") setSelectedVideo(PASTOR_DAVID_VIDEOS[0]);
     // "live" tab uses the iframe directly — no selectedVideo needed
   };
 
+  // Picking a video is a tap, so it can start playing right away.
   const handleVideoSelect = (video: Video) => {
     setSelectedVideo(video);
+    setPlaying(true);
   };
 
   const prevChapter = () => {
@@ -236,9 +201,16 @@ export default function VideosAndBible() {
     }
   }, [selectedVerse, selectedChapter, selectedBookIdx]);
 
-  // Thumbnail grid for non-live tabs
+  // Playlist for the non-live tabs
   const currentTabVideos =
     activeTab === "recent" ? recentVideos : PASTOR_DAVID_VIDEOS;
+  const selectedIndex = currentTabVideos.findIndex((video) => video.id === selectedVideo.id);
+  const stepVideo = (step: number) => {
+    const next = currentTabVideos[selectedIndex + step];
+    if (next) handleVideoSelect(next);
+  };
+  const onLiveTab = activeTab === "live" && liveData !== null;
+  const posterUrl = `https://i.ytimg.com/vi/${onLiveTab ? liveData.videoId : selectedVideo.id}/hqdefault.jpg`;
 
   return (
     <section id="predicas" className="bg-[#0F0F0F] py-16 lg:py-24">
@@ -270,89 +242,169 @@ export default function VideosAndBible() {
 
         {/* Main Layout: Video + Bible */}
         <div className="flex flex-col xl:flex-row gap-6">
-          {/* LEFT: Video Player + Tabs + Thumbnails (55%) */}
-          <div className="xl:w-[55%] flex flex-col gap-4">
+          {/* LEFT: Video Player + Tabs + Playlist (55%) */}
+          <div className="xl:w-[55%] min-w-0 flex flex-col gap-5">
 
             {/* Main Player */}
-            <div className="relative bg-[#1A1A1A] rounded-xl overflow-hidden aspect-video shadow-2xl shadow-black/50">
-              {activeTab === "live" && liveData ? (
-                /* Live stream embed */
-                <iframe
-                  key={`live-${liveData.videoId}`}
-                  src={`https://www.youtube.com/embed/${liveData.videoId}?autoplay=1&rel=0&modestbranding=1`}
-                  title={liveData.title}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                  className="w-full h-full"
-                />
-              ) : (
-                /* Regular video embed */
-                <iframe
-                  key={selectedVideo.id}
-                  src={`https://www.youtube.com/embed/${selectedVideo.id}?autoplay=0&rel=0&modestbranding=1`}
-                  title={selectedVideo.title}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                  className="w-full h-full"
-                />
-              )}
+            <div className="relative">
+              {/* Ambient glow picked up from the current video */}
+              <img
+                src={posterUrl}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 w-full h-full object-cover scale-95 blur-3xl opacity-40 pointer-events-none"
+              />
+              <div className="relative bg-black rounded-2xl overflow-hidden aspect-video ring-1 ring-white/10 shadow-2xl shadow-black/60">
+                {onLiveTab ? (
+                  <iframe
+                    key={`live-${liveData.videoId}`}
+                    src={`https://www.youtube.com/embed/${liveData.videoId}?autoplay=1&rel=0&playsinline=1`}
+                    title={liveData.title}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    className="w-full h-full"
+                  />
+                ) : playing ? (
+                  <iframe
+                    key={selectedVideo.id}
+                    src={`https://www.youtube.com/embed/${selectedVideo.id}?autoplay=1&rel=0&playsinline=1`}
+                    title={selectedVideo.title}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    className="w-full h-full"
+                  />
+                ) : (
+                  /* Poster — the embed loads when the visitor presses play */
+                  <button
+                    type="button"
+                    onClick={() => setPlaying(true)}
+                    aria-label={`Reproducir: ${selectedVideo.title}`}
+                    className="group absolute inset-0 w-full h-full text-left"
+                  >
+                    <img
+                      key={selectedVideo.id}
+                      src={`https://i.ytimg.com/vi/${selectedVideo.id}/hq720.jpg`}
+                      onError={(e) => {
+                        // Older uploads have no HD thumbnail.
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = posterUrl;
+                      }}
+                      alt=""
+                      className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-[1.03]"
+                    />
+                    <span className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-black/30" />
+                    <span className="absolute top-3 left-3 sm:top-4 sm:left-4 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-white/80 font-['Nunito_Sans'] font-600 text-[11px] uppercase tracking-widest">
+                      {activeTab === "recent" ? "Más reciente" : "Pastor David"}
+                    </span>
+                    <span className="absolute inset-0 flex items-center justify-center">
+                      <span className="relative flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 rounded-full flame-gradient shadow-2xl shadow-orange-900/60 transition-transform duration-300 group-hover:scale-110 group-active:scale-95">
+                        <span className="absolute inset-0 rounded-full border border-white/40 motion-safe:animate-ping opacity-40" />
+                        <Play className="w-6 h-6 sm:w-8 sm:h-8 fill-white text-white ml-1" />
+                      </span>
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Video / Live title */}
-            <div className="px-1">
-              {activeTab === "live" && liveData ? (
-                <div className="flex items-center gap-2.5">
-                  {/* Pulsing live dot */}
-                  <div className="relative flex-shrink-0">
-                    <div className="w-2.5 h-2.5 bg-red-500 rounded-full" />
-                    <div className="absolute inset-0 w-2.5 h-2.5 bg-red-500 rounded-full animate-ping opacity-70" />
-                  </div>
-                  <h3 className="font-['Oswald'] font-600 text-white text-xl leading-tight line-clamp-2">
-                    {liveData.title}
-                  </h3>
-                </div>
-              ) : (
-                <>
-                  <h3 className="font-['Oswald'] font-600 text-white text-xl leading-tight line-clamp-2">
-                    {selectedVideo.title}
-                  </h3>
-                  {selectedVideo.published && (
-                    <p className="flex items-center gap-1.5 text-white/40 font-['Nunito_Sans'] text-sm mt-1">
-                      <Clock className="w-3.5 h-3.5" />
-                      {selectedVideo.published}
+            {/* Now playing bar */}
+            <div className="flex items-center gap-3 px-1">
+              <div className="flex-1 min-w-0">
+                {onLiveTab ? (
+                  <>
+                    <p className="flex items-center gap-2 text-red-400 font-['Nunito_Sans'] font-700 text-xs uppercase tracking-widest mb-1">
+                      <span className="relative flex w-2 h-2">
+                        <span className="absolute inset-0 bg-red-500 rounded-full animate-ping opacity-75" />
+                        <span className="relative w-2 h-2 bg-red-500 rounded-full" />
+                      </span>
+                      En vivo ahora
                     </p>
-                  )}
-                </>
-              )}
+                    <h3 className="font-['Oswald'] font-600 text-white text-xl leading-tight line-clamp-2">
+                      {liveData.title}
+                    </h3>
+                  </>
+                ) : (
+                  <>
+                    <h3 className="font-['Oswald'] font-600 text-white text-xl leading-tight line-clamp-2">
+                      {selectedVideo.title}
+                    </h3>
+                    {selectedVideo.published && (
+                      <p className="flex items-center gap-1.5 text-white/40 font-['Nunito_Sans'] text-sm mt-1">
+                        <Clock className="w-3.5 h-3.5" />
+                        {selectedVideo.published}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                {!onLiveTab && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => stepVideo(-1)}
+                      disabled={selectedIndex <= 0}
+                      aria-label="Video anterior"
+                      className="flex items-center justify-center w-11 h-11 rounded-full bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                    >
+                      <SkipBack className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stepVideo(1)}
+                      disabled={selectedIndex >= currentTabVideos.length - 1}
+                      aria-label="Video siguiente"
+                      className="flex items-center justify-center w-11 h-11 rounded-full bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                    >
+                      <SkipForward className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+                <a
+                  href={`https://www.youtube.com/watch?v=${onLiveTab ? liveData.videoId : selectedVideo.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Abrir en YouTube"
+                  className="flex items-center justify-center gap-2 h-11 px-4 rounded-full bg-white/5 border border-white/10 text-white/70 hover:text-white hover:bg-white/10 font-['Nunito_Sans'] font-600 text-sm transition-all"
+                >
+                  <Youtube className="w-4 h-4 text-red-500" />
+                  <span className="hidden sm:inline">YouTube</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
             </div>
 
             {/* Tabs */}
-            <div className="flex gap-1 bg-[#1A1A1A] rounded-lg p-1 border border-white/8">
+            <div className="flex gap-1 bg-white/5 rounded-full p-1 border border-white/10">
               {/* Más Recientes */}
               <button
                 onClick={() => handleTabChange("recent")}
-                className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-md font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
+                className={`relative flex-1 flex items-center justify-center gap-2 min-h-11 rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
                   activeTab === "recent"
                     ? "flame-gradient text-white shadow-md"
                     : "text-white/50 hover:text-white"
                 }`}
               >
-                <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                <Clock className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Más Recientes</span>
                 <span className="sm:hidden">Recientes</span>
+                {hasNewUpload && activeTab !== "recent" && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#FF6B35] text-white text-[10px] font-700 uppercase leading-none">
+                    Nuevo
+                  </span>
+                )}
               </button>
 
               {/* En Vivo — only rendered when the channel is live */}
               {isLive && (
                 <button
                   onClick={() => handleTabChange("live")}
-                  className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-md font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
+                  className={`flex-1 flex items-center justify-center gap-2 min-h-11 rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
                     activeTab === "live"
                       ? "bg-red-600 text-white shadow-md"
                       : "text-red-400 hover:text-red-300 hover:bg-red-500/10"
                   }`}
                 >
-                  {/* Pulsing dot */}
                   <span className="relative flex-shrink-0 w-2 h-2">
                     <span className="absolute inset-0 bg-red-500 rounded-full animate-ping opacity-75" />
                     <span className={`relative block w-2 h-2 rounded-full ${activeTab === "live" ? "bg-white" : "bg-red-500"}`} />
@@ -365,73 +417,65 @@ export default function VideosAndBible() {
               {/* Pastor David */}
               <button
                 onClick={() => handleTabChange("pastor")}
-                className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-md font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
+                className={`flex-1 flex items-center justify-center gap-2 min-h-11 rounded-full font-['Nunito_Sans'] font-600 text-xs sm:text-sm transition-all ${
                   activeTab === "pastor"
                     ? "flame-gradient text-white shadow-md"
                     : "text-white/50 hover:text-white"
                 }`}
               >
-                <User className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                <User className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Pastor David</span>
                 <span className="sm:hidden">P. David</span>
               </button>
             </div>
 
-            {/* Thumbnail grid — hidden on live tab */}
-            {activeTab !== "live" && (
-              !loadingVideos ? (
-                <div className="grid grid-cols-5 gap-2">
-                  {currentTabVideos.map((video) => (
+            {/* Playlist — swipeable row, hidden on the live tab */}
+            {!onLiveTab && (
+              <div className="flex gap-3 overflow-x-auto snap-x pb-3 -mx-1 px-1">
+                {currentTabVideos.map((video) => {
+                  const selected = selectedVideo.id === video.id;
+                  return (
                     <button
                       key={video.id}
+                      type="button"
                       onClick={() => handleVideoSelect(video)}
-                      className={`relative group rounded-lg overflow-hidden aspect-video bg-[#1A1A1A] transition-all ${
-                        selectedVideo.id === video.id
-                          ? "ring-2 ring-[#FF6B35] scale-[1.03]"
-                          : "hover:scale-[1.03] hover:ring-1 hover:ring-white/20"
-                      }`}
+                      aria-current={selected}
+                      className="group snap-start flex-shrink-0 w-40 sm:w-48 text-left"
                     >
-                      <img
-                        src={video.thumbnail}
-                        alt={video.title}
-                        className="w-full h-full object-cover"
-                        loading="lazy"
-                      />
-                      <div className="absolute inset-0 bg-black/40 group-hover:bg-black/20 transition-colors" />
-                      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                        <div className="w-7 h-7 rounded-full flame-gradient flex items-center justify-center shadow-lg">
-                          <Play className="w-3 h-3 fill-white text-white ml-0.5" />
-                        </div>
+                      <div className={`relative rounded-xl overflow-hidden aspect-video bg-[#1A1A1A] transition-all ${
+                        selected ? "ring-2 ring-[#FF6B35]" : "ring-1 ring-white/10 group-hover:ring-white/30"
+                      }`}>
+                        <img
+                          src={video.thumbnail}
+                          alt=""
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                          loading="lazy"
+                        />
+                        <div className={`absolute inset-0 transition-colors ${selected ? "bg-black/50" : "bg-black/20 group-hover:bg-black/0"}`} />
+                        {selected ? (
+                          <span className="absolute inset-0 flex items-center justify-center text-white font-['Nunito_Sans'] font-700 text-[11px] uppercase tracking-widest">
+                            {playing ? "Reproduciendo" : "Seleccionado"}
+                          </span>
+                        ) : (
+                          <span className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                            <span className="w-9 h-9 rounded-full flame-gradient flex items-center justify-center shadow-lg">
+                              <Play className="w-4 h-4 fill-white text-white ml-0.5" />
+                            </span>
+                          </span>
+                        )}
                       </div>
-                      <div className="absolute bottom-0 left-0 right-0 p-1 bg-gradient-to-t from-black/80 to-transparent">
-                        <p className="text-white font-['Nunito_Sans'] text-[9px] leading-tight line-clamp-2">
-                          {video.title}
-                        </p>
-                      </div>
+                      <p className={`mt-2 font-['Nunito_Sans'] font-600 text-xs leading-snug line-clamp-2 transition-colors ${
+                        selected ? "text-white" : "text-white/70 group-hover:text-white"
+                      }`}>
+                        {video.title}
+                      </p>
+                      {video.published && (
+                        <p className="mt-0.5 text-white/35 font-['Nunito_Sans'] text-[11px]">{video.published}</p>
+                      )}
                     </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="grid grid-cols-5 gap-2">
-                  {[...Array(5)].map((_, i) => (
-                    <div key={i} className="aspect-video bg-[#1A1A1A] rounded-lg animate-pulse" />
-                  ))}
-                </div>
-              )
-            )}
-
-            {/* On live tab: show an "Open in YouTube" link instead of thumbnails */}
-            {activeTab === "live" && liveData && (
-              <a
-                href={`https://www.youtube.com/watch?v=${liveData.videoId}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-center gap-2 py-3 rounded-lg border border-red-500/30 hover:border-red-500/60 text-red-400 hover:text-red-300 font-['Nunito_Sans'] text-sm font-600 transition-all group"
-              >
-                <Youtube className="w-4 h-4" />
-                Abrir transmisión en YouTube
-                <ExternalLink className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-              </a>
+                  );
+                })}
+              </div>
             )}
 
             {/* Channel CTA */}
@@ -439,7 +483,7 @@ export default function VideosAndBible() {
               href={CHANNEL_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center justify-center gap-2 py-3 rounded-lg border border-white/10 hover:border-[#FF6B35]/50 text-white/60 hover:text-white font-['Nunito_Sans'] text-sm font-600 transition-all group"
+              className="flex items-center justify-center gap-2 py-3 rounded-full border border-white/10 hover:border-[#FF6B35]/50 text-white/60 hover:text-white font-['Nunito_Sans'] text-sm font-600 transition-all group"
             >
               <Youtube className="w-4 h-4 text-red-500" />
               Ver todos los videos en YouTube

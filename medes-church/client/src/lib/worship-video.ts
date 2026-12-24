@@ -1,7 +1,13 @@
-// Approved worship excerpt from Servicio Familiar 11AM, November 22, 2026.
-export const WORSHIP_VIDEO_ID = "GmCbYT81kjY";
+// The hero banner loops a short worship excerpt. Which service it comes from
+// is chosen by /api/youtube-worship and changes every couple of weeks; this
+// approved excerpt (Servicio Familiar 11AM, November 22, 2026) is the fallback
+// when the channel feed can't be reached or no recent upload is playable.
+export const FALLBACK_WORSHIP_SESSION = { id: "GmCbYT81kjY", title: "Servicio Familiar 11AM" };
+// Worship is under way ten minutes into a service.
 export const WORSHIP_START = 600;
-export const WORSHIP_END = 645;
+export const WORSHIP_CLIP_SECONDS = 45;
+// Anything shorter than this isn't a full service (a clip, a short, a promo).
+export const MIN_SESSION_SECONDS = 20 * 60;
 
 export interface WorshipPlayer {
   mute(): void;
@@ -9,6 +15,8 @@ export interface WorshipPlayer {
   playVideo(): void;
   pauseVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
+  getCurrentTime(): number;
+  getDuration(): number;
   destroy(): void;
 }
 

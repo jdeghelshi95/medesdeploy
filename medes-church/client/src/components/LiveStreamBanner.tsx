@@ -1,88 +1,35 @@
 /*
  * LiveStreamBanner — Urban Revival Design
- * Detects if MEDES Church (@medeschurch) is currently live on YouTube.
- * Shows a pulsing banner only when live; completely hidden otherwise.
- *
- * Detection strategy:
- *   Calls our own /api/youtube-live serverless function, which fetches
- *   https://www.youtube.com/@medeschurch/live server-side (no CORS proxy
- *   needed) and parses "isLive":true / videoId / title from the embedded
- *   page JSON.
- *
- * Polls every 3 minutes.
+ * Pulsing banner shown only while MEDES Church (@medeschurch) is live on
+ * YouTube; completely hidden otherwise. Live status comes from the shared
+ * useYouTubeLive hook (checked every minute via /api/youtube-live).
  */
 
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Radio, ExternalLink, X } from "lucide-react";
+import { useYouTubeLive } from "@/hooks/useYouTubeFeed";
 
-const DEMO_MODE = false;
-
-const CHANNEL_HANDLE = "medeschurch";
-const LIVE_PAGE_URL = `https://www.youtube.com/@${CHANNEL_HANDLE}/live`;
-
-interface LiveData {
-  title: string;
-  thumbnail_url: string;
-  author_name: string;
-  watch_url: string;
-}
+const LIVE_PAGE_URL = "https://www.youtube.com/@medeschurch/live";
 
 export default function LiveStreamBanner() {
-  const [isLive, setIsLive] = useState(false);
-  const [liveData, setLiveData] = useState<LiveData | null>(null);
-  const [dismissed, setDismissed] = useState(false);
+  const live = useYouTubeLive();
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
 
+  const isLive = live.isLive;
+  const streamId = live.videoId ?? "live";
+  const dismissed = dismissedId === streamId;
+  const setDismissed = (_: true) => setDismissedId(streamId);
+  const liveData = {
+    title: live.title || "MEDES Church está en vivo ahora",
+    thumbnail_url: live.videoId ? `https://i.ytimg.com/vi/${live.videoId}/hqdefault.jpg` : "",
+    author_name: "MEDES CHURCH",
+    watch_url: live.videoId ? `https://www.youtube.com/watch?v=${live.videoId}` : LIVE_PAGE_URL,
+  };
+
+  // A dismissal only applies to the stream it was made on.
   useEffect(() => {
-    const checkLive = async () => {
-      if (DEMO_MODE) {
-        setLiveData({
-          title: "🔴 Demo: Servicio en Vivo",
-          thumbnail_url: "",
-          author_name: "MEDES CHURCH",
-          watch_url: LIVE_PAGE_URL,
-        });
-        setIsLive(true);
-        return;
-      }
-
-      try {
-        const res = await fetch("/api/youtube-live", { signal: AbortSignal.timeout(12000) });
-
-        if (!res.ok) {
-          setIsLive(false);
-          return;
-        }
-
-        const data: { isLive: boolean; videoId?: string; title?: string } = await res.json();
-
-        if (!data.isLive) {
-          setIsLive(false);
-          return;
-        }
-
-        const videoId = data.videoId ?? null;
-        const title = data.title || "MEDES Church está en vivo ahora";
-
-        setLiveData({
-          title,
-          thumbnail_url: videoId
-            ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
-            : "",
-          author_name: "MEDES CHURCH",
-          watch_url: videoId
-            ? `https://www.youtube.com/watch?v=${videoId}`
-            : LIVE_PAGE_URL,
-        });
-        setIsLive(true);
-      } catch {
-        setIsLive(false);
-      }
-    };
-
-    checkLive();
-    const interval = setInterval(checkLive, 3 * 60 * 1000);
-    return () => clearInterval(interval);
-  }, []);
+    if (!isLive) setDismissedId(null);
+  }, [isLive]);
 
   if (dismissed || !isLive) return null;
 

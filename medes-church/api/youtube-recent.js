@@ -1,62 +1,39 @@
-// Vercel serverless function — returns the 5 most recent videos from the
-// MEDES Church YouTube channel by fetching and parsing the channel's public
-// RSS feed server-side. Replaces the client-side fetch through
-// api.allorigins.win, which is unreliable.
+// Vercel serverless function — returns the most recent videos from the MEDES
+// Church YouTube channel's "Videos" tab. The site polls this, so new uploads
+// show up on their own.
 
-const CHANNEL_ID = "UCbKclBCuOtMyYl7W853ZcuA";
-const RSS_URL = `https://www.youtube.com/feeds/videos.xml?channel_id=${CHANNEL_ID}`;
+import { fetchChannelTab, fetchRssFeed } from "./_lib/youtube-channel.js";
 
-function timeAgo(published) {
-  const date = new Date(published);
-  const diffDays = Math.floor((Date.now() - date.getTime()) / (1000 * 60 * 60 * 24));
-  if (diffDays < 1) return "Hoy";
-  if (diffDays < 7) return `Hace ${diffDays} días`;
-  if (diffDays < 30) return `Hace ${Math.floor(diffDays / 7)} semanas`;
-  if (diffDays < 365) return `Hace ${Math.floor(diffDays / 30)} meses`;
-  return `Hace ${Math.floor(diffDays / 365)} años`;
-}
-
-function decodeXmlEntities(str) {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+function timeAgo(ageDays) {
+  if (ageDays === null) return "";
+  const days = Math.floor(ageDays);
+  if (days < 1) return "Hoy";
+  if (days < 2) return "Ayer";
+  if (days < 7) return `Hace ${days} días`;
+  if (days < 14) return "Hace 1 semana";
+  if (days < 30) return `Hace ${Math.floor(days / 7)} semanas`;
+  if (days < 60) return "Hace 1 mes";
+  if (days < 365) return `Hace ${Math.floor(days / 30)} meses`;
+  return days < 730 ? "Hace 1 año" : `Hace ${Math.floor(days / 365)} años`;
 }
 
 export default async function handler(req, res) {
-  res.setHeader("Cache-Control", "public, s-maxage=600, stale-while-revalidate=300");
+  // Skip clips under a minute and streams that haven't finished.
+  let source = (await fetchChannelTab("videos")).filter((video) => video.durationSeconds >= 60);
+  if (source.length === 0) source = await fetchRssFeed();
 
-  try {
-    const upstream = await fetch(RSS_URL, { signal: AbortSignal.timeout(10000) });
-    if (!upstream.ok) {
-      res.status(200).json({ videos: [] });
-      return;
-    }
-
-    const xml = await upstream.text();
-    const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) || [];
-
-    const videos = entries.slice(0, 5).map((entry) => {
-      const videoId = entry.match(/<yt:videoId>(.*?)<\/yt:videoId>/)?.[1] || "";
-      const title = decodeXmlEntities(entry.match(/<title>(.*?)<\/title>/)?.[1] || "");
-      const published = entry.match(/<published>(.*?)<\/published>/)?.[1] || "";
-      const link =
-        entry.match(/<link rel="alternate" href="(.*?)"/)?.[1] ||
-        `https://www.youtube.com/watch?v=${videoId}`;
-
-      return {
-        id: videoId,
-        title,
-        thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-        published: published ? timeAgo(published) : "",
-        link,
-      };
-    });
-
-    res.status(200).json({ videos });
-  } catch {
-    res.status(200).json({ videos: [] });
-  }
+  // Don't let an empty answer (YouTube refusing the request) sit in the cache.
+  res.setHeader(
+    "Cache-Control",
+    source.length > 0 ? "public, s-maxage=120, stale-while-revalidate=600" : "public, s-maxage=30",
+  );
+  res.status(200).json({
+    videos: source.slice(0, 10).map((video) => ({
+      id: video.id,
+      title: video.title,
+      thumbnail: `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`,
+      published: timeAgo(video.ageDays),
+      link: `https://www.youtube.com/watch?v=${video.id}`,
+    })),
+  });
 }
